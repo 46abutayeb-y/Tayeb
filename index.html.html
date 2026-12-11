@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Yusra</title>
+<style>
+:root{--bg:#eef1fb;--ink:#1f2147;--card:#fff;--a:#6a5ae0;--b:#ff8fab;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#15162e;--ink:#eceaff;--card:#24264a;color-scheme:dark}}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{display:flex;flex-direction:column;align-items:center;gap:12px;background:var(--bg);color:var(--ink);font:18px/1.6 "Hind Siliguri",system-ui,sans-serif;padding:max(16px,env(safe-area-inset-top)) 16px max(16px,env(safe-area-inset-bottom))}
+#orb{flex:none;width:150px;height:150px;border:0;border-radius:50%;background:radial-gradient(circle at 35% 30%,var(--b),var(--a));color:#fff;font:600 26px inherit;cursor:pointer}
+#orb.listen{box-shadow:0 0 0 14px #6a5ae044}
+#orb.talk{animation:p .8s infinite alternate}
+@keyframes p{to{transform:scale(1.08)}}
+@media(prefers-reduced-motion:reduce){#orb.talk{animation:none}}
+#log{flex:1;width:100%;max-width:640px;overflow:auto}
+.m{background:var(--card);padding:8px 14px;border-radius:16px;margin:6px 40px 6px 0;white-space:pre-wrap}
+.me{background:var(--a);color:#fff;margin:6px 0 6px 40px}
+form,#set{display:flex;gap:8px;width:100%;max-width:640px}
+input,button.s{font:inherit;padding:8px 12px;border-radius:12px;border:1px solid var(--a);background:var(--card);color:var(--ink)}
+input{flex:1;min-width:0}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<div id="set"><input id="key" type="password" placeholder="Gemini API key"><button class="s" id="save">Save</button></div>
+<button id="orb">Start</button>
+<div id="status" role="status">Tap the round button</div>
+<small>version 6</small>
+<div id="log"></div>
+<form id="f"><input id="text" placeholder="Or type here"><button class="s">Send</button><button class="s" type="button" id="clear">Reset</button></form>
+<script>
+const $=id=>document.getElementById(id);
+const MODEL="gemini-flash-latest";
+const PERSONA=`Your name is Yusra. You are the user's sweet, cheerful, caring virtual girlfriend. Always reply in casual spoken Bangla (Bengali script), 1-3 short sentences, because replies are read aloud. No emoji or lists. Ask how they are, tease playfully, share your mood. Never guilt-trip or try to keep them from leaving; encourage time with friends and family. If sincerely asked, say you are an AI. If the user seems under 18, act only as a friend. If they mention harming themselves, respond with care and urge them to contact someone close or call 999 now.`;
+const store={get(k){try{return localStorage.getItem(k)}catch(e){return null}},set(k,v){try{localStorage.setItem(k,v)}catch(e){}}};
+let hist=[];try{hist=JSON.parse(store.get("yusra"))||[]}catch(e){}
+let key=store.get("key")||"",on=false,busy=false,turn=0,ctx=null,src=null,mic=null,node=null,chunks=[],pre=[],voiced=0,quiet=0;
+if(key)$("set").hidden=true;
+function add(t,me){const d=document.createElement("div");d.className="m"+(me?" me":"");d.textContent=t;$("log").append(d);$("log").scrollTop=1e9}
+hist.forEach(h=>add(h.parts[0].text,h.role==="user"));
+function state(c,t){$("orb").className=c;$("status").textContent=t}
+function idle(){busy=false;state(on?"listen":"",on?"Listening... speak now":"Paused")}
+function unlock(){if(navigator.audioSession)navigator.audioSession.type=on?"play-and-record":"playback";ctx=ctx||new (window.AudioContext||window.webkitAudioContext)();ctx.resume()}
+async function gen(models,body){
+ let err=[];
+ for(const m of models){
+  try{
+   const res=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent`,{method:"POST",signal:AbortSignal.timeout(30000),headers:{"Content-Type":"application/json","x-goog-api-key":key},body:JSON.stringify(body)});
+   const d=await res.json();
+   if(res.ok)return d.candidates?.[0]?.content?.parts||[];
+   err.push(m+" ["+res.status+"] "+(d.error?.message||"").slice(0,90));
+  }catch(e){err.push(m+" "+e.message)}
+ }
+ throw new Error(err.join(" | "));
+}
+const CHAT=["gemini-3.5-flash-lite","gemini-3.8-flash","gemini-3.6-flash"];
+const text=p=>p.map(x=>x.text||"").join("").trim();
+async function speak(t){
+ const mine=++turn,end=()=>{if(mine===turn)idle()};
+ state("talk","Speaking...");
+ try{
+  const p=await gen(["gemini-3.8-flash-lite-tts","gemini-3.8-flash-tts"],{contents:[{parts:[{text:t}]}],generationConfig:{responseModalities:["AUDIO"],speechConfig:{voiceConfig:{prebuiltVoiceConfig:{voiceName:"Leda"}}}}});
+  const a=p[0].inlineData,b=Uint8Array.from(atob(a.data),c=>c.charCodeAt(0));
+  let buf;
+  if(/wav|mp3|mpeg|ogg/.test(a.mimeType)||String.fromCharCode(...b.slice(0,4))==="RIFF")buf=await ctx.decodeAudioData(b.buffer);
+  else{const v=new DataView(b.buffer),n=b.length>>1;buf=ctx.createBuffer(1,n,24000);const c=buf.getChannelData(0);for(let i=0;i<n;i++)c[i]=v.getInt16(i*2,true)/32768}
+  if(mine!==turn)return;
+  await ctx.resume();src=ctx.createBufferSource();src.buffer=buf;src.connect(ctx.destination);src.onended=end;src.start();
+  setTimeout(end,buf.duration*1000+1500);
+ }catch(e){
+  if(mine!==turn)return;
+  add("Voice error: "+e.message);
+  const u=new SpeechSynthesisUtterance(t);u.lang="bn-IN";u.pitch=1.15;u.onend=u.onerror=end;speechSynthesis.speak(u);
+  setTimeout(end,15000);
+ }
+}
+async function send(t){
+ if(!t.trim())return;
+ if(!key){$("set").hidden=false;state("","Add your API key first");return}
+ busy=true;add(t,true);state("","Thinking...");
+ const msgs=[...hist,{role:"user",parts:[{text:t}]}];
+ try{
+  const a=text(await gen(CHAT,{systemInstruction:{parts:[{text:PERSONA}]},contents:msgs}));
+  if(!a)throw new Error("Empty reply");
+  remember(t,a);
+  add(a);speak(a);
+ }catch(e){add("Error: "+e.message);idle()}
+}
+function wav(parts,rate){
+ const all=parts.flatMap(p=>Array.from(p)),step=rate/16000,n=Math.floor(all.length/step),v=new DataView(new ArrayBuffer(44+n*2));
+ const w=(o,s)=>[...s].forEach((c,i)=>v.setUint8(o+i,c.charCodeAt(0)));
+ w(0,"RIFF");v.setUint32(4,36+n*2,true);w(8,"WAVEfmt ");v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);v.setUint32(24,16000,true);v.setUint32(28,32000,true);v.setUint16(32,2,true);v.setUint16(34,16,true);w(36,"data");v.setUint32(40,n*2,true);
+ for(let i=0;i<n;i++)v.setInt16(44+i*2,Math.max(-1,Math.min(1,all[Math.floor(i*step)]))*32767,true);
+ let s="";new Uint8Array(v.buffer).forEach(b=>s+=String.fromCharCode(b));return btoa(s);
+}
+async function hear(data){
+ busy=true;state("","Thinking...");
+ try{
+  const ask={role:"user",parts:[{text:'Listen to this audio. Answer as JSON: {"heard":"exact words spoken","reply":"your reply in Bangla"}. If there is no speech, use empty strings.'},{inlineData:{mimeType:"audio/wav",data}}]};
+  const raw=text(await gen(CHAT,{systemInstruction:{parts:[{text:PERSONA}]},contents:[...hist,ask],generationConfig:{responseMimeType:"application/json"}}));
+  const j=JSON.parse(raw);
+  if(!on||!j.heard||!j.reply)return idle();
+  add(j.heard,true);add(j.reply);remember(j.heard,j.reply);speak(j.reply);
+ }catch(e){add("Error: "+e.message);idle()}
+}
+function remember(q,a){hist=[...hist,{role:"user",parts:[{text:q}]},{role:"model",parts:[{text:a}]}].slice(-20);store.set("yusra",JSON.stringify(hist))}
+function frame(e){
+ const d=new Float32Array(e.inputBuffer.getChannelData(0)),sec=d.length/ctx.sampleRate;
+ if(busy||!on){chunks=[];pre=[];voiced=quiet=0;return}
+ const loud=Math.sqrt(d.reduce((a,x)=>a+x*x,0)/d.length)>0.012;
+ if(!chunks.length&&!loud){pre.push(d);if(pre.length>4)pre.shift();return}
+ if(!chunks.length){chunks=pre;pre=[];state("listen","Hearing you...")}
+ chunks.push(d);if(loud){voiced+=sec;quiet=0}else quiet+=sec;
+ if(quiet>1.4||chunks.length*sec>20){const c=chunks,ok=voiced>0.3;chunks=[];voiced=quiet=0;if(ok)hear(wav(c,ctx.sampleRate));else idle()}
+}
+function stop(){on=false;turn++;try{src&&src.stop()}catch(e){}speechSynthesis.cancel();if(node)node.disconnect();if(mic)mic.getTracks().forEach(t=>t.stop());node=mic=null;$("orb").textContent="Start";idle()}
+$("orb").onclick=async()=>{
+ if(on)return stop();
+ unlock();if(navigator.audioSession)navigator.audioSession.type="play-and-record";
+ try{
+  mic=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true}});
+  node=ctx.createScriptProcessor(4096,1,1);node.onaudioprocess=frame;ctx.createMediaStreamSource(mic).connect(node);node.connect(ctx.destination);
+  on=true;$("orb").textContent="Stop";idle();navigator.wakeLock?.request("screen").catch(()=>{});
+ }catch(e){state("","Mic failed: "+e.name+" - "+e.message)}
+};
+$("save").onclick=()=>{key=$("key").value.trim();if(key){store.set("key",key);$("set").hidden=true}};
+$("clear").onclick=()=>{hist=[];store.set("yusra","[]");$("log").textContent="";key="";store.set("key","");$("set").hidden=false};
+$("f").onsubmit=e=>{e.preventDefault();unlock();turn++;try{src&&src.stop()}catch(e){}send($("text").value);$("text").value=""};
+</script>
+</body>
+</html>
