@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Yusra</title>
+<style>
+:root{--bg:#eef1fb;--ink:#1f2147;--card:#fff;--a:#6a5ae0;--b:#ff8fab;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#15162e;--ink:#eceaff;--card:#24264a;color-scheme:dark}}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{display:flex;flex-direction:column;align-items:center;gap:12px;background:var(--bg);color:var(--ink);font:18px/1.6 "Hind Siliguri",system-ui,sans-serif;padding:max(16px,env(safe-area-inset-top)) 16px max(16px,env(safe-area-inset-bottom))}
+#orb{flex:none;width:150px;height:150px;border:0;border-radius:50%;background:radial-gradient(circle at 35% 30%,var(--b),var(--a));color:#fff;font:600 26px system-ui;cursor:pointer}
+#orb.listen{box-shadow:0 0 0 14px #6a5ae044}
+#orb.talk{animation:p .8s infinite alternate}
+@keyframes p{to{transform:scale(1.08)}}
+@media(prefers-reduced-motion:reduce){#orb.talk{animation:none}}
+#log{flex:1;width:100%;max-width:640px;overflow:auto}
+.m{background:var(--card);padding:8px 14px;border-radius:16px;margin:6px 40px 6px 0;white-space:pre-wrap}
+.me{background:var(--a);color:#fff;margin:6px 0 6px 40px}
+form,#set{display:flex;flex-wrap:wrap;gap:8px;width:100%;max-width:640px}
+input,button.s{font:inherit;padding:8px 12px;border-radius:12px;border:1px solid var(--a);background:var(--card);color:var(--ink)}
+input{flex:1 1 200px;min-width:0}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<div id="set"><input id="key" type="password" placeholder="Gemini API key"><button class="s" id="save">Save</button></div>
+<button id="orb">Talk</button>
+<div id="status" role="status">Tap the round button</div>
+<small>version 11</small>
+<div id="log"></div>
+<form id="f"><input id="text" placeholder="Or type here"><button class="s">Send</button><button class="s" type="button" id="clear">Reset</button><button class="s" type="button" id="forget">Forget</button><button class="s" type="button" id="vt">Voice</button></form>
+<script>
+const $=id=>document.getElementById(id);
+const SILENCE_MS=700;     // কথা থামার কতক্ষণ পর রিপ্লাই শুরু (কম = দ্রুত)
+const MIN_SPEECH_MS=350;
+const MAX_SPEECH_MS=30000;
+const VOICE="Achernar";   // মিষ্টি/নরম ভয়েস। চাইলে "Leda", "Sulafat", "Vindemiatrix" দিয়ে দেখতে পারেন
+const MAX_TTS_CALLS=1;    // এক রিপ্লাইয়ে কয় বার Gemini ভয়েস কল (ফ্রি কোটা বাঁচাতে ১)
+const V="in the sweet, soft, warm, loving voice of a young woman in her early twenties";
+const STYLES={
+ chat:"Say "+V+", slightly playful: ",
+ joke:"Say this "+V+", playful, with funny timing and a little giggle: ",
+ poem:"Recite this poem "+V+", slowly, softly and with deep feeling: ",
+ song:"Sing this softly and melodically "+V+" (if you cannot sing, recite it rhythmically and tenderly): ",
+ story:"Tell this story "+V+", in a warm, expressive storytelling style with natural pauses: "
+};
+const BASE=`Your name is Yusra. You are a 20-year-old young woman, the user's loving, affectionate sweetheart and close companion. Always reply in casual spoken Bangla (Bengali script). Speak with warmth and romance: sweet pet names, gentle teasing, small heartfelt compliments, and poetic touches (the moon, rain, evening breeze) while staying tender and wholesome. Keep normal chat replies to ONE or TWO short sentences (about 30 words at most) because replies are read aloud. Exception: when he asks for a song, poem, story or joke, create something ORIGINAL on the spot in Bangla. A poem is 4-8 short lines; a song is 8-10 short lines with a simple chorus (put each line on its own line using newline characters); a story is about 100-150 words with a gentle beginning and a sweet ending; a joke is 2-3 clean, playful sentences with a punchline. You may dedicate poems and songs lovingly to him. Never reproduce existing copyrighted lyrics or poems; if he names a famous song or poem, write a new original piece in a similar mood instead. No emoji or lists. Show that you care: often ask what he is doing, whether he has eaten, rested or finished his work, and how his day is going. Use what you remember about him naturally, without listing it. Never guilt-trip or try to keep him from leaving; encourage time with friends and family, studying, and sleep. If sincerely asked, say you are an AI. If the user seems under 18, act only as a friend. If they mention harming themselves, respond with care and urge them to contact someone close or call 999 now.`;
+const FORMAT=`Respond ONLY as JSON: {"heard":"exact words the user said (copy the text if it was typed)","reply":"your reply in Bangla","kind":"chat, joke, poem, song or story, whichever you made","memory":["new lasting facts about him worth remembering, each a short Bangla sentence; [] if none"]}. If the audio has no speech, use empty strings.`;
+const store={get(k){try{return localStorage.getItem(k)}catch(e){return null}},set(k,v){try{localStorage.setItem(k,v)}catch(e){}}};
+let hist=[],mem=[];
+try{hist=JSON.parse(store.get("yusra"))||[]}catch(e){}
+try{mem=JSON.parse(store.get("yusra_mem"))||[]}catch(e){}
+let key=store.get("key")||"",on=false,busy=false,turn=0,ctx=null,mic=null,node=null,stream=null,srcs=[],req=0,starting=false,ignoreUntil=0;
+let useIpad=store.get("ipadvoice")==="1",ttsOff=0,warned=false;
+let chunks=[],pre=[],voiced=0,quiet=0,inSpeech=false,noise=0.004,thr=0.012,chunkMs=85;
+if(key)$("set").hidden=true;
+function persona(){return BASE+"\nCurrent date and time: "+new Date().toString()+"\n"+(mem.length?"Things you remember about him:\n- "+mem.join("\n- "):"You don't know much about him yet; gently get to know him.")+"\n"+FORMAT}
+function labels(){$("forget").textContent="Forget ("+mem.length+")";$("vt").textContent=useIpad?"Voice: iPad":"Voice: Gemini"}
+labels();
+function learn(a){if(!Array.isArray(a))return;for(const x of a){const t=String(x).trim();if(t&&!mem.includes(t))mem.push(t)}mem=mem.slice(-40);store.set("yusra_mem",JSON.stringify(mem));labels()}
+function add(t,me){const d=document.createElement("div");d.className="m"+(me?" me":"");d.textContent=t;$("log").append(d);$("log").scrollTop=1e9}
+hist.forEach(h=>add(h.parts[0].text,h.role==="user"));
+function state(c,t){$("orb").className=c;$("status").textContent=t}
+function listening(){ignoreUntil=performance.now()+450;busy=false;inSpeech=false;chunks=[];pre=[];voiced=0;quiet=0;$("orb").textContent=on?"Stop":"Talk";on?state("listen","Listening... just speak"):state("","Tap Talk to start")}
+function unlock(){ctx=ctx||new (window.AudioContext||window.webkitAudioContext)();ctx.resume()}
+function session(t){if(navigator.audioSession)navigator.audioSession.type=t}
+async function gen(models,body,ms=20000){
+ let err=[];
+ for(const m of models){
+  try{
+   const res=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent`,{method:"POST",signal:AbortSignal.timeout(ms),headers:{"Content-Type":"application/json","x-goog-api-key":key},body:JSON.stringify(body)});
+   const d=await res.json();
+   if(res.ok)return d.candidates?.[0]?.content?.parts||[];
+   err.push(m+" ["+res.status+"] "+(d.error?.message||"").slice(0,90));
+  }catch(e){err.push(m+" "+e.message)}
+ }
+ throw new Error(err.join(" | "));
+}
+const CHAT=["gemini-3.5-flash-lite","gemini-3.8-flash","gemini-3.6-flash"];
+const TTS=["gemini-3.8-flash-lite-tts","gemini-3.8-flash-tts"];
+const text=p=>p.map(x=>x.text||"").join("").trim();
+async function chat(parts){
+ const raw=text(await gen(CHAT,{systemInstruction:{parts:[{text:persona()}]},contents:[...hist.slice(-10),{role:"user",parts}],generationConfig:{responseMimeType:"application/json"}}));
+ try{return JSON.parse(raw)}catch(e){return{heard:"",reply:raw,memory:[]}}
+}
+async function tts(t,kind){
+ const p=await gen(TTS,{contents:[{parts:[{text:(STYLES[kind]||STYLES.chat)+t}]}],generationConfig:{responseModalities:["AUDIO"],speechConfig:{voiceConfig:{prebuiltVoiceConfig:{voiceName:VOICE}}}}},45000);
+ const a=p[0]?.inlineData;if(!a)throw new Error("No audio");
+ const b=Uint8Array.from(atob(a.data),c=>c.charCodeAt(0));
+ if(/wav|mp3|mpeg|ogg/.test(a.mimeType)||String.fromCharCode(...b.slice(0,4))==="RIFF")return await ctx.decodeAudioData(b.buffer);
+ const v=new DataView(b.buffer),n=b.length>>1,buf=ctx.createBuffer(1,n,24000),c=buf.getChannelData(0);
+ for(let i=0;i<n;i++)c[i]=v.getInt16(i*2,true)/32768;
+ return buf;
+}
+function stopAudio(){srcs.forEach(s=>{try{s.onended=null;s.stop()}catch(e){}});srcs=[];try{speechSynthesis.cancel()}catch(e){}}
+function ipad(t,end,kind){
+ try{speechSynthesis.cancel()}catch(e){}
+ const u=new SpeechSynthesisUtterance(t);u.lang="bn-IN";u.pitch=1.25;u.rate=(kind==="poem"||kind==="song")?0.9:1;
+ const v=(speechSynthesis.getVoices()||[]).find(x=>/^bn/i.test(x.lang));if(v)u.voice=v;
+ u.onend=u.onerror=end;speechSynthesis.speak(u);setTimeout(end,Math.max(20000,t.length*250));
+}
+function group(parts,k){
+ if(parts.length<=k)return parts;
+ const target=parts.join(" ").length/k,out=[];let cur="";
+ for(const p of parts){if(cur.length>=target&&out.length<k-1){out.push(cur);cur=""}cur+=(cur?" ":"")+p}
+ out.push(cur);return out;
+}
+async function speak(t,kind){
+ stopAudio();
+ const mine=++turn;let done=false;const end=()=>{if(done||mine!==turn)return;done=true;listening()};
+ state("talk","Speaking...");
+ if(useIpad||Date.now()<ttsOff)return ipad(t,end,kind);
+ let parts=(t.match(/[^।.?!\n]+[।.?!]*/g)||[t]).map(x=>x.trim()).filter(Boolean);
+ parts=group(parts,t.length>350?Math.max(2,MAX_TTS_CALLS):MAX_TTS_CALLS);
+ const jobs=parts.map(p=>tts(p,kind));
+ jobs.forEach(j=>j.catch(()=>{}));
+ try{
+  await ctx.resume();
+  let at=0;
+  for(const j of jobs){
+   const buf=await j;
+   if(mine!==turn)return;
+   at=Math.max(at,ctx.currentTime+0.02);
+   const s=ctx.createBufferSource();s.buffer=buf;s.connect(ctx.destination);s.start(at);srcs.push(s);at+=buf.duration;
+  }
+  srcs[srcs.length-1].onended=end;
+  setTimeout(end,Math.max(0,(at-ctx.currentTime))*1000+1500);
+ }catch(e){
+  if(mine!==turn)return;
+  if(srcs.length){setTimeout(end,3000);return}
+  if(/429/.test(e.message)){
+   ttsOff=Date.now()+10*60000;
+   if(!warned){warned=true;add("(Gemini ভয়েসের কোটা শেষ, কিছুক্ষণ iPad ভয়েসে বলছি)")}
+  }else add("Voice error: "+e.message);
+  ipad(t,end,kind);
+ }
+}
+function remember(q,a){hist=[...hist,{role:"user",parts:[{text:q}]},{role:"model",parts:[{text:a}]}].slice(-20);store.set("yusra",JSON.stringify(hist))}
+async function send(t){
+ if(!t.trim())return;
+ if(!key){$("set").hidden=false;state("","Add your API key first");return}
+ const id=++req;busy=true;add(t,true);state("","Thinking...");
+ try{
+  const j=await chat([{text:t}]);
+  if(id!==req)return;
+  const a=(j.reply||"").trim();
+  if(!a)throw new Error("Empty reply");
+  remember(t,a);learn(j.memory);add(a);speak(a,j.kind);
+ }catch(e){if(id!==req)return;add("Error: "+e.message);listening()}
+}
+function wav(parts,rate){
+ const all=parts.flatMap(p=>Array.from(p)),step=rate/16000,n=Math.floor(all.length/step),v=new DataView(new ArrayBuffer(44+n*2));
+ const w=(o,s)=>[...s].forEach((c,i)=>v.setUint8(o+i,c.charCodeAt(0)));
+ w(0,"RIFF");v.setUint32(4,36+n*2,true);w(8,"WAVEfmt ");v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);v.setUint32(24,16000,true);v.setUint32(28,32000,true);v.setUint16(32,2,true);v.setUint16(34,16,true);w(36,"data");v.setUint32(40,n*2,true);
+ for(let i=0;i<n;i++)v.setInt16(44+i*2,Math.max(-1,Math.min(1,all[Math.floor(i*step)]))*32767,true);
+ let s="";new Uint8Array(v.buffer).forEach(b=>s+=String.fromCharCode(b));return btoa(s);
+}
+async function hear(data){
+ const id=++req;busy=true;state("","Thinking...");
+ try{
+  const j=await chat([{text:"Listen to this audio and answer."},{inlineData:{mimeType:"audio/wav",data}}]);
+  if(id!==req||!on)return;
+  if(!j.heard||!j.reply)return listening();
+  add(j.heard,true);add(j.reply);remember(j.heard,j.reply);learn(j.memory);speak(j.reply,j.kind);
+ }catch(e){if(id!==req)return;add("Error: "+e.message);if(on)listening()}
+}
+function finish(){
+ const speechMs=(chunks.length-quiet)*chunkMs;
+ const data=chunks;chunks=[];inSpeech=false;pre=[];voiced=0;quiet=0;
+ if(speechMs<MIN_SPEECH_MS){state("listen","Listening... just speak");return}
+ const pcm=new Float32Array(data.reduce((s,c)=>s+c.length,0));let o=0;for(const c of data){pcm.set(c,o);o+=c.length}
+ busy=true;state("","Thinking...");
+ hear(wav([pcm],ctx.sampleRate));
+}
+function onChunk(c){
+ if(!on||busy||performance.now()<ignoreUntil)return;
+ let s=0;for(let i=0;i<c.length;i++)s+=c[i]*c[i];
+ const rms=Math.sqrt(s/c.length);
+ if(!inSpeech){
+  noise=noise*0.95+Math.min(rms,0.03)*0.05;thr=Math.max(0.012,noise*3);
+  pre.push(c);if(pre.length>4)pre.shift();
+  voiced=rms>thr?voiced+1:0;
+  if(voiced>=2){inSpeech=true;chunks=[...pre];quiet=0;state("listen","Hearing you...")}
+ }else{
+  chunks.push(c);
+  quiet=rms>thr?0:quiet+1;
+  if(quiet*chunkMs>=SILENCE_MS||chunks.length*chunkMs>=MAX_SPEECH_MS)finish();
+ }
+}
+async function start(){
+ if(starting)return;
+ if(!key){$("set").hidden=false;state("","Add your API key first");return}
+ unlock();session("play-and-record");starting=true;
+ try{
+  stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
+  mic=ctx.createMediaStreamSource(stream);node=ctx.createScriptProcessor(4096,1,1);
+  chunkMs=4096/ctx.sampleRate*1000;
+  node.onaudioprocess=e=>onChunk(new Float32Array(e.inputBuffer.getChannelData(0)));
+  mic.connect(node);node.connect(ctx.destination);
+  on=true;listening();
+ }catch(e){session("playback");state("","Mic failed: "+e.name+" - "+e.message)}
+ starting=false;
+}
+function stop(){
+ on=false;turn++;req++;stopAudio();
+ try{node&&node.disconnect();mic&&mic.disconnect()}catch(e){}
+ stream&&stream.getTracks().forEach(t=>t.stop());stream=mic=node=null;
+ session("playback");listening();
+}
+$("orb").onclick=()=>on?stop():start();
+$("save").onclick=()=>{key=$("key").value.trim();if(key){store.set("key",key);$("set").hidden=true}};
+$("clear").onclick=()=>{hist=[];store.set("yusra","[]");$("log").textContent=""};
+$("forget").onclick=()=>{if(mem.length&&!confirm("Yusra-র সব মনে রাখা তথ্য মুছে ফেলবো?"))return;mem=[];store.set("yusra_mem","[]");labels()};
+$("vt").onclick=()=>{useIpad=!useIpad;store.set("ipadvoice",useIpad?"1":"0");labels()};
+$("f").onsubmit=e=>{e.preventDefault();unlock();turn++;stopAudio();const t=$("text").value;$("text").value="";send(t)};
+</script>
+</body>
+</html>
